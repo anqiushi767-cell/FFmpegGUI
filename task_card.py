@@ -6,7 +6,8 @@ from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QLabel
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPixmap
 from qfluentwidgets import (CardWidget, ProgressBar, IndeterminateProgressBar,
                             StrongBodyLabel, CaptionLabel, TransparentToolButton,
-                            FluentIcon, IconWidget, qconfig, Theme)
+                            FluentIcon, IconWidget, qconfig, Theme,
+                            RoundMenu, Action)
 
 from converter import fmt_size, fmt_dur
 
@@ -53,7 +54,8 @@ def status_dot(color):
 
 class TaskCard(CardWidget):
     def __init__(self, task, on_open_file=None, on_open_folder=None,
-                 on_delete=None, on_trim=None, on_retry=None, parent=None):
+                 on_delete=None, on_trim=None, on_retry=None,
+                 on_show_command=None, on_copy_command=None, parent=None):
         super().__init__(parent)
         self.task = task
         self.on_open_file = on_open_file
@@ -61,6 +63,8 @@ class TaskCard(CardWidget):
         self.on_delete = on_delete
         self.on_trim = on_trim
         self.on_retry = on_retry
+        self.on_show_command = on_show_command
+        self.on_copy_command = on_copy_command
         self._bar_color = ""
         self.setFixedHeight(78)
         # 1.11 的 CardWidget 默认无静态阴影（悬停才渐入），无需处理
@@ -159,6 +163,32 @@ class TaskCard(CardWidget):
     def _delete(self):
         if self.on_delete:
             self.on_delete(self.task.id)
+
+    def _show_command(self):
+        if self.on_show_command:
+            self.on_show_command(self.task.id)
+
+    def _copy_command(self):
+        if self.on_copy_command:
+            self.on_copy_command(self.task.id)
+
+    def contextMenuEvent(self, e):
+        """右键菜单：命令预览 + 常用操作（不动卡片布局，避免按钮越堆越多）。"""
+        menu = RoundMenu(parent=self)
+        menu.addAction(Action(FluentIcon.COMMAND_PROMPT, "查看 ffmpeg 命令…",
+                              self, triggered=self._show_command))
+        menu.addAction(Action(FluentIcon.COPY, "复制 ffmpeg 命令",
+                              self, triggered=self._copy_command))
+        menu.addSeparator()
+        if self.task.kind != "frame":
+            menu.addAction(Action(FluentIcon.CUT, "截取片段…",
+                                  self, triggered=self._trim))
+        if self.task.status == "error":
+            menu.addAction(Action(FluentIcon.SYNC, "重试",
+                                  self, triggered=self._retry))
+        menu.addAction(Action(FluentIcon.DELETE, "删除任务",
+                              self, triggered=self._delete))
+        menu.exec(e.globalPos())
 
     def refresh(self):
         t = self.task

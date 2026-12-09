@@ -6,7 +6,7 @@ import subprocess
 from PySide6.QtCore import Qt, QSize, QUrl, QTimer
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QStackedWidget,
                                QFileDialog, QFrame, QGraphicsDropShadowEffect)
-from PySide6.QtGui import QDesktopServices, QColor
+from PySide6.QtGui import QDesktopServices, QColor, QGuiApplication
 from qfluentwidgets import (CommandBar, Action, FluentIcon, SegmentedToggleToolWidget,
                             InfoBar, InfoBarPosition, CardWidget, IconWidget,
                             BodyLabel, TitleLabel, ScrollArea, SmoothMode,
@@ -19,8 +19,9 @@ from converter import (Task, ConvertWorker, CREATE_NO_WINDOW,
                        KIND_AUDIO, KIND_MUTE, KIND_NORM, KIND_GIF,
                        KIND_MERGE, KIND_SPEED, KIND_SHOT, KIND_STREAM,
                        KIND_META, KIND_SUBTITLE, KIND_RECORD, KIND_DELOGO,
-                       parse_time)
+                       parse_time, command_text)
 from task_card import TaskCard
+from command_dialog import CommandDialog
 from trim_dialog import TrimDialog, fmt_clock
 from delogo_dialog import DelogoDialog
 from record_dialog import RecordDialog
@@ -239,7 +240,9 @@ class TaskPage(QWidget):
                 card = TaskCard(t, on_open_file=self.open_file,
                                 on_open_folder=self.open_folder,
                                 on_delete=self.remove_task,
-                                on_trim=self.show_trim_dialog, on_retry=self.retry_task)
+                                on_trim=self.show_trim_dialog, on_retry=self.retry_task,
+                                on_show_command=self.show_command,
+                                on_copy_command=self.copy_command)
                 self.cards[t.id] = card
                 self.cardsLayout.addWidget(card)
                 added += 1
@@ -266,6 +269,36 @@ class TaskPage(QWidget):
             subprocess.Popen(["explorer", "/select,",
                               os.path.normpath(t.out_path)],
                              creationflags=CREATE_NO_WINDOW)
+
+    # ---------- ffmpeg 命令预览 ----------
+    def command_for(self, tid):
+        """任务的完整 ffmpeg 命令；生成失败返回空串。"""
+        t = self.tasks.get(tid)
+        if not t:
+            return ""
+        try:
+            return command_text(t, self.tasks)
+        except Exception as e:
+            InfoBar.error("无法生成命令", f"{type(e).__name__}: {e}",
+                          duration=3000, position=InfoBarPosition.BOTTOM_RIGHT,
+                          parent=self)
+            return ""
+
+    def show_command(self, tid):
+        """右键「查看 ffmpeg 命令」：弹只读窗口。"""
+        t = self.tasks.get(tid)
+        text = self.command_for(tid)
+        if t and text:
+            CommandDialog(t.name, text, self.window()).exec()
+
+    def copy_command(self, tid):
+        """右键「复制 ffmpeg 命令」：直接进剪贴板，不弹窗。"""
+        text = self.command_for(tid)
+        if not text:
+            return
+        QGuiApplication.clipboard().setText(text)
+        InfoBar.success("已复制", "ffmpeg 命令已复制到剪贴板", duration=2000,
+                        position=InfoBarPosition.BOTTOM_RIGHT, parent=self)
 
     # ---------- 更多工具菜单 ----------
     def _show_more_menu(self, btn):
@@ -325,7 +358,9 @@ class TaskPage(QWidget):
             card = TaskCard(sub, on_open_file=self.open_file,
                             on_open_folder=self.open_folder,
                             on_delete=self.remove_task,
-                            on_trim=self.show_trim_dialog, on_retry=self.retry_task)
+                            on_trim=self.show_trim_dialog, on_retry=self.retry_task,
+                            on_show_command=self.show_command,
+                            on_copy_command=self.copy_command)
             self.cards[sub.id] = card
             self.cardsLayout.addWidget(card)
             self.pending.append(sub.id)
@@ -377,7 +412,9 @@ class TaskPage(QWidget):
         card = TaskCard(sub, on_open_file=self.open_file,
                         on_open_folder=self.open_folder,
                         on_delete=self.remove_task,
-                        on_trim=self.show_trim_dialog, on_retry=self.retry_task)
+                        on_trim=self.show_trim_dialog, on_retry=self.retry_task,
+                        on_show_command=self.show_command,
+                        on_copy_command=self.copy_command)
         self.cards[sub.id] = card
         self.cardsLayout.addWidget(card)
         self._refresh()
@@ -412,7 +449,9 @@ class TaskPage(QWidget):
         card = TaskCard(sub, on_open_file=self.open_file,
                         on_open_folder=self.open_folder,
                         on_delete=self.remove_task,
-                        on_trim=self.show_trim_dialog, on_retry=self.retry_task)
+                        on_trim=self.show_trim_dialog, on_retry=self.retry_task,
+                        on_show_command=self.show_command,
+                        on_copy_command=self.copy_command)
         self.cards[sub.id] = card
         self.cardsLayout.addWidget(card)
         self._refresh()
@@ -441,7 +480,9 @@ class TaskPage(QWidget):
             card = TaskCard(cover, on_open_file=self.open_file,
                             on_open_folder=self.open_folder,
                             on_delete=self.remove_task,
-                            on_trim=self.show_trim_dialog, on_retry=self.retry_task)
+                            on_trim=self.show_trim_dialog, on_retry=self.retry_task,
+                            on_show_command=self.show_command,
+                            on_copy_command=self.copy_command)
             self.cards[cover.id] = card
             self.cardsLayout.addWidget(card)
             self.pending.append(cover.id)
@@ -473,7 +514,9 @@ class TaskPage(QWidget):
         card = TaskCard(sub, on_open_file=self.open_file,
                         on_open_folder=self.open_folder,
                         on_delete=self.remove_task,
-                        on_trim=self.show_trim_dialog, on_retry=self.retry_task)
+                        on_trim=self.show_trim_dialog, on_retry=self.retry_task,
+                        on_show_command=self.show_command,
+                        on_copy_command=self.copy_command)
         self.cards[sub.id] = card
         self.cardsLayout.addWidget(card)
         self._refresh()
@@ -513,7 +556,9 @@ class TaskPage(QWidget):
             card = TaskCard(sub, on_open_file=self.open_file,
                             on_open_folder=self.open_folder,
                             on_delete=self.remove_task,
-                            on_trim=self.show_trim_dialog, on_retry=self.retry_task)
+                            on_trim=self.show_trim_dialog, on_retry=self.retry_task,
+                            on_show_command=self.show_command,
+                            on_copy_command=self.copy_command)
             self.cards[sub.id] = card
             self.cardsLayout.addWidget(card)
             self.pending.append(sub.id)
@@ -555,7 +600,9 @@ class TaskPage(QWidget):
             card = TaskCard(sub, on_open_file=self.open_file,
                             on_open_folder=self.open_folder,
                             on_delete=self.remove_task,
-                            on_trim=self.show_trim_dialog, on_retry=self.retry_task)
+                            on_trim=self.show_trim_dialog, on_retry=self.retry_task,
+                            on_show_command=self.show_command,
+                            on_copy_command=self.copy_command)
             self.cards[sub.id] = card
             self.cardsLayout.addWidget(card)
             self.pending.append(sub.id)
@@ -600,7 +647,9 @@ class TaskPage(QWidget):
         card = TaskCard(sub, on_open_file=self.open_file,
                         on_open_folder=self.open_folder,
                         on_delete=self.remove_task,
-                        on_trim=self.show_trim_dialog, on_retry=self.retry_task)
+                        on_trim=self.show_trim_dialog, on_retry=self.retry_task,
+                        on_show_command=self.show_command,
+                        on_copy_command=self.copy_command)
         self.cards[sub.id] = card
         self.cardsLayout.addWidget(card)
         self._refresh()
@@ -663,7 +712,9 @@ class TaskPage(QWidget):
         card = TaskCard(sub, on_open_file=self.open_file,
                         on_open_folder=self.open_folder,
                         on_delete=self.remove_task,
-                        on_trim=self.show_trim_dialog, on_retry=self.retry_task)
+                        on_trim=self.show_trim_dialog, on_retry=self.retry_task,
+                        on_show_command=self.show_command,
+                        on_copy_command=self.copy_command)
         self.cards[sub.id] = card
         self.cardsLayout.addWidget(card)
         self._refresh()
@@ -727,7 +778,9 @@ class TaskPage(QWidget):
         card = TaskCard(sub, on_open_file=self.open_file,
                         on_open_folder=self.open_folder,
                         on_delete=self.remove_task,
-                        on_trim=self.show_trim_dialog, on_retry=self.retry_task)
+                        on_trim=self.show_trim_dialog, on_retry=self.retry_task,
+                        on_show_command=self.show_command,
+                        on_copy_command=self.copy_command)
         self.cards[sub.id] = card
         self.cardsLayout.addWidget(card)
         self._refresh()
@@ -773,7 +826,9 @@ class TaskPage(QWidget):
         card = TaskCard(sub, on_open_file=self.open_file,
                         on_open_folder=self.open_folder,
                         on_delete=self.remove_task,
-                        on_trim=self.show_trim_dialog, on_retry=self.retry_task)
+                        on_trim=self.show_trim_dialog, on_retry=self.retry_task,
+                        on_show_command=self.show_command,
+                        on_copy_command=self.copy_command)
         self.cards[sub.id] = card
         self.cardsLayout.addWidget(card)
         self._refresh()
@@ -868,7 +923,9 @@ class TaskPage(QWidget):
         card = TaskCard(t, on_open_file=self.open_file,
                         on_open_folder=self.open_folder,
                         on_delete=self.remove_task,
-                        on_trim=self.show_trim_dialog, on_retry=self.retry_task)
+                        on_trim=self.show_trim_dialog, on_retry=self.retry_task,
+                        on_show_command=self.show_command,
+                        on_copy_command=self.copy_command)
         self.cards[t.id] = card
         self.cardsLayout.addWidget(card)
         self.recording_tid = t.id
@@ -977,7 +1034,9 @@ class TaskPage(QWidget):
                 card = TaskCard(t, on_open_file=self.open_file,
                                 on_open_folder=self.open_folder,
                                 on_delete=self.remove_task,
-                                on_trim=self.show_trim_dialog, on_retry=self.retry_task)
+                                on_trim=self.show_trim_dialog, on_retry=self.retry_task,
+                                on_show_command=self.show_command,
+                                on_copy_command=self.copy_command)
                 self.cards[t.id] = card
                 self.cardsLayout.addWidget(card)
                 card.refresh()

@@ -44,6 +44,7 @@ class Config:
         self.max_concurrent = 2          # 并发转码数（1~8）
         self.notify_on_done = True       # 全部完成时托盘通知
         self.check_update_on_start = True  # 启动时静默检查 ffmpeg 更新
+        self.update_source = ""          # 上次可用的更新源（raw/jsdelivr/…）
         self.load()
 
     def resolve_out_dir(self, src_path):
@@ -66,6 +67,7 @@ class Config:
             self.max_concurrent = max(1, min(8, int(d.get("max_concurrent", 2))))
             self.notify_on_done = d.get("notify_on_done", True)
             self.check_update_on_start = d.get("check_update_on_start", True)
+            self.update_source = d.get("update_source", "")
         except Exception:
             pass
 
@@ -85,6 +87,7 @@ class Config:
                 "max_concurrent": self.max_concurrent,
                 "notify_on_done": self.notify_on_done,
                 "check_update_on_start": self.check_update_on_start,
+                "update_source": self.update_source,
             })
         except Exception:
             pass

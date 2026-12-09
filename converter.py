@@ -1,7 +1,9 @@
 """FFmpeg 转码核心：任务模型 + 操作描述表 + 后台转码线程。"""
+import logging
 import os
 import re
 import sys
+import threading
 import uuid
 import time
 import tempfile
@@ -11,6 +13,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, asdict, fields, MISSING
 
 from PySide6.QtCore import QThread, Signal
+
+from app_info import APP_REPO
+from config import config
+
+log = logging.getLogger("ffmpeggui.converter")
 
 # GUI 程序（pythonw 无控制台）下防止 ffmpeg/ffprobe 弹出黑窗
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -354,19 +361,88 @@ def latest_ffmpeg_version():
         return None
 
 
-def latest_app_version():
-    """从 GitHub raw 的 versions.json 获取最新版本（快、无 API 限流），失败返回 None。"""
-    import urllib.request
+# ---------- 应用更新检查（多源，照顾国内可达性） ----------
+# raw.githubusercontent 在国内经常不通，所以按"新鲜度优先、可达性兜底"排列：
+#   raw（最新，但可能被墙）→ jsDelivr（国内快，分支有 12 小时缓存）→
+#   jsDelivr 备用节点 → GitHub API（最新，60 次/小时限流）
+# 谁先成功就把源名记进 config，下次先试它，避免每次都在被墙的源上等超时。
+_UPDATE_TIMEOUT = 4.0   # 单个源超时（秒）
+_UPDATE_BUDGET = 14.0   # 一次检查的总预算（秒）
+_last_update_source = ""
+
+
+def _update_sources():
+    """更新源列表（按优先级）。"""
+    return [
+        ("raw", f"https://raw.githubusercontent.com/{APP_REPO}"
+                "/master/versions.json"),
+        ("jsdelivr", f"https://cdn.jsdelivr.net/gh/{APP_REPO}"
+                     "@master/versions.json"),
+        ("jsdelivr-fastly", f"https://fastly.jsdelivr.net/gh/{APP_REPO}"
+                            "@master/versions.json"),
+        ("github-api", f"https://api.github.com/repos/{APP_REPO}"
+                       "/contents/versions.json?ref=master"),
+    ]
+
+
+def latest_app_info():
+    """取 versions.json 的内容（多源依次尝试），全部失败返回 None。
+
+    返回 {"version", "download", "mirrors", "sha256"}；mirrors 是备用下载
+    直链列表（国内镜像），sha256 是免安装 zip 的哈希（用于校验镜像）。
+    """
+    global _last_update_source
     import json
-    try:
-        req = urllib.request.Request(
-            "https://raw.githubusercontent.com/anqiushi767-cell/FFmpegGUI"
-            "/master/versions.json",
-            headers={"User-Agent": "FFmpegGUI"})
-        with urllib.request.urlopen(req, timeout=8) as r:
-            return json.load(r).get("version", "").lstrip("vV")
-    except Exception:
-        return None
+    import time
+    import urllib.request
+
+    sources = _update_sources()
+    urls = dict(sources)
+    names = [name for name, _ in sources]
+    preferred = _last_update_source or getattr(config, "update_source", "")
+    if preferred in urls:
+        names.remove(preferred)
+        names.insert(0, preferred)
+
+    deadline = time.monotonic() + _UPDATE_BUDGET
+    for name in names:
+        left = deadline - time.monotonic()
+        if left <= 0.5:
+            break
+        try:
+            req = urllib.request.Request(
+                urls[name],
+                headers={"User-Agent": "FFmpegGUI",
+                         "Accept": "application/vnd.github.raw, */*"})
+            with urllib.request.urlopen(req, timeout=min(_UPDATE_TIMEOUT, left)) as r:
+                data = json.load(r)          # 返回 HTML（劫持页）会在这里失败
+            if not isinstance(data, dict):
+                continue
+            ver = str(data.get("version") or "").lstrip("vV").strip()
+            if not ver:
+                continue
+        except Exception:
+            continue
+        _last_update_source = name
+        if getattr(config, "update_source", "") != name:
+            config.update_source = name      # 记住最快/可用的源
+            config.save()
+        mirrors = data.get("mirrors") or []
+        if not isinstance(mirrors, list):
+            mirrors = []
+        return {
+            "version": ver,
+            "download": str(data.get("download") or ""),
+            "mirrors": [str(u).strip() for u in mirrors if str(u).strip()],
+            "sha256": str(data.get("sha256") or "").strip().lower(),
+        }
+    return None
+
+
+def latest_app_version():
+    """取最新版本号（兼容旧调用）；失败返回 None。"""
+    info = latest_app_info()
+    return info["version"] if info else None
 
 
 def version_tuple(v):
@@ -755,6 +831,28 @@ def build_cmd(task, out_path):
     return cmd
 
 
+def command_text(task, all_tasks=None):
+    """任务的完整 ffmpeg 命令行（可直接复制进 cmd.exe 运行）。
+
+    已跑完的任务用当时的 out_path，避免 resolve_out_path 因为"文件已存在"
+    而预览成 _2；未跑的任务按当前命名规则预览。合并任务会真的写一个临时
+    concat 列表文件（build_cmd 的副作用），这里换成占位符并删掉临时文件，
+    免得每点一次预览就漏一个 .txt 在临时目录。
+    """
+    out_path = task.out_path or resolve_out_path(task, all_tasks)
+    cmd = build_cmd(task, out_path)
+    if task.kind == KIND_MERGE:
+        for i, arg in enumerate(cmd[:-1]):
+            if arg == "-i" and cmd[i + 1].lower().endswith(".txt"):
+                try:
+                    os.remove(cmd[i + 1])
+                except OSError:
+                    pass
+                cmd[i + 1] = "<合并列表.txt>"
+                break
+    return subprocess.list2cmdline(cmd)
+
+
 class ConvertWorker(QThread):
     """后台转码线程，逐行解析 ffmpeg -progress 输出并发送信号。"""
     progress = Signal(str, int)      # task_id, percent
@@ -801,10 +899,16 @@ class ConvertWorker(QThread):
             task = self.task
             task.status = "error"
             task.error = f"任务异常：{type(e).__name__}: {e}"
+            log.exception("任务线程异常 [%s] %s", task.kind, task.name)
             self.status.emit(task.id, "error", task.error)
 
     def _run(self):
         task = self.task
+        try:
+            # 日志里能看出是哪个任务（并发 1~8 时尤为重要）
+            threading.current_thread().name = f"task-{task.id[:6]}"
+        except Exception:
+            pass
         op = operation(task.kind)
         if task.duration <= 0:
             task.duration = (op.probe(task) if op.probe
@@ -814,6 +918,7 @@ class ConvertWorker(QThread):
         task.out_path = out_path
 
         cmd = build_cmd(task, out_path)
+        log.info("任务开始 [%s] %s -> %s", task.kind, task.name, out_path)
 
         self.status.emit(task.id, "running", "")
         task.status = "running"
@@ -834,12 +939,15 @@ class ConvertWorker(QThread):
             task.status = "error"
             task.error = ("未找到 FFmpeg：请先安装 FFmpeg 并加入 PATH"
                           "（「设置」页有「下载 FFmpeg」按钮），装完重启程序即可")
+            log.error("任务失败 [%s] %s：未找到 FFmpeg", task.kind, task.name)
             self.status.emit(task.id, "error", task.error)
             return
         except OSError as e:
             err_file.close()
             task.status = "error"
             task.error = f"启动 FFmpeg 失败：{e}"
+            log.error("任务失败 [%s] %s：启动 FFmpeg 失败：%s",
+                      task.kind, task.name, e)
             self.status.emit(task.id, "error", task.error)
             return
         self._proc = proc
@@ -901,6 +1009,7 @@ class ConvertWorker(QThread):
             task.status = "pending"
             task.percent = 0
             task.speed = ""
+            log.warning("任务取消 [%s] %s", task.kind, task.name)
             self.status.emit(task.id, "pending", "")
             return
 
@@ -910,6 +1019,7 @@ class ConvertWorker(QThread):
                 task.percent = 100
                 task.status = "done"
                 task.size = os.path.getsize(out_path)  # 录屏结果大小（无源文件）
+                log.info("任务完成 [%s] %s -> %s", task.kind, task.name, out_path)
                 self.status.emit(task.id, "done", out_path)
             else:
                 task.status = "error"
@@ -918,15 +1028,20 @@ class ConvertWorker(QThread):
                                   "或设备被占用）——可去掉音源后无声录制")
                 else:
                     task.error = "录制失败（无输出）"
+                log.error("任务失败 [%s] %s：%s", task.kind, task.name, task.error)
                 self.status.emit(task.id, "error", task.error)
             return
 
         if proc.returncode == 0 and os.path.exists(out_path):
             task.percent = 100
             task.status = "done"
+            log.info("任务完成 [%s] %s -> %s", task.kind, task.name, out_path)
             self.progress.emit(task.id, 100)
             self.status.emit(task.id, "done", out_path)
         else:
             task.status = "error"
             task.error = err_tail or f"ffmpeg 退出码 {proc.returncode}"
+            log.error("任务失败 [%s] %s：退出码 %s | %s",
+                      task.kind, task.name, proc.returncode,
+                      (err_tail or "").strip()[-400:])
             self.status.emit(task.id, "error", task.error)

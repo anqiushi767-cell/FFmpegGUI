@@ -31,7 +31,7 @@ jobs:
 
       - name: 安装依赖
         run: |
-          pip install PySide6==6.11.2 PySide6-Fluent-Widgets==1.11.3
+          pip install PySide6==6.11.2 PySide6-Fluent-Widgets==1.11.3 loguru==0.8.0
 
       - name: 安装 ffmpeg
         run: choco install ffmpeg -y --no-progress
@@ -84,7 +84,7 @@ jobs:
 
       - name: 安装依赖
         run: |
-          pip install PySide6==6.11.2 PySide6-Fluent-Widgets==1.11.3
+          pip install PySide6==6.11.2 PySide6-Fluent-Widgets==1.11.3 loguru==0.8.0
           pip install nuitka ordered-set zstandard
 
       - name: 安装 Inno Setup 7
@@ -106,6 +106,7 @@ jobs:
           python -m nuitka --standalone --enable-plugin=pyside6 \
             --windows-icon-from-ico=app.ico --windows-console-mode=disable \
             --msvc=latest --include-package-data=qfluentwidgets \
+            --include-module=win32_setctime \
             --assume-yes-for-downloads --output-dir=dist -o ffmpegGUI main.py
 
       - name: 制作安装包 + 免安装 zip
@@ -131,6 +132,24 @@ jobs:
           with open("Output/SHA256SUMS.txt", "w", encoding="utf-8") as f:
               f.write("\n".join(lines) + "\n")
           print("\n".join(lines))
+          PY
+
+      - name: 把免安装包哈希写进 versions.json
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib, json
+          h = hashlib.sha256()
+          with open("Output/FFmpegGUI-Portable-Windows-x64.zip", "rb") as f:
+              for chunk in iter(lambda: f.read(1 << 20), b""):
+                  h.update(chunk)
+          with open("versions.json", encoding="utf-8") as f:
+              data = json.load(f)
+          data["sha256"] = h.hexdigest()
+          data.setdefault("mirrors", [])
+          with open("versions.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, ensure_ascii=False, indent=2)
+          print("portable zip sha256:", data["sha256"])
           PY
 
       - name: 写入构建摘要

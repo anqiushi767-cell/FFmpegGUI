@@ -8,7 +8,7 @@
 - **剪辑提取**：截取片段、抽帧封面、定点截图、提取音频（MP3/FLAC/WAV/AAC）、提取无声视频、音量归一化
 - **合成特效**：GIF 动图、合并视频、变速、字幕烧录、去水印、元数据编辑
 - **录屏与网络**：屏幕录制（可选音源/帧率/光标）、M3U8 流媒体下载
-- **体验**：拖入即转码（支持文件夹递归）、实时进度 + ETA、失败重试、同名去重、系统托盘、深浅主题、任务持久化
+- **体验**：拖入即转码（支持文件夹递归）、实时进度 + ETA、失败重试、同名去重、系统托盘、深浅主题、任务持久化、右键任务查看/复制 ffmpeg 命令
 
 ## 项目结构
 
@@ -24,7 +24,8 @@
 | `record_dialog.py` | 录屏设置弹窗 |
 | `delogo_dialog.py` | 去水印选区弹窗 |
 | `trim_dialog.py` | 片段选择弹窗（双滑块） |
-| `logging_setup.py` | 崩溃日志 + 全局异常捕获 |
+| `command_dialog.py` | ffmpeg 命令预览弹窗（只读 + 复制） |
+| `logging_setup.py` | loguru 日志（单文件）+ 全局/线程/Qt 异常捕获 |
 | `icon_gen.py` | 生成程序图标 app.ico |
 | `installer.iss` | Inno Setup 安装脚本 |
 | `requirements.txt` | Python 依赖 |

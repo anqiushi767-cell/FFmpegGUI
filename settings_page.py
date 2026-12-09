@@ -14,9 +14,10 @@ from qfluentwidgets import (CardWidget, SubtitleLabel, BodyLabel, CaptionLabel,
                             setTheme, setThemeColor, Theme, SwitchButton,
                             ScrollArea, SmoothMode)
 
+import logging_setup
 from config import config
 from converter import (ffmpeg_version, latest_ffmpeg_version, version_tuple,
-                       latest_app_version)
+                       latest_app_version, latest_app_info)
 from app_info import VERSION, DOWNLOAD_URL
 
 
@@ -322,6 +323,23 @@ class SettingsPage(QWidget):
         lcu.addWidget(self.checkUpdateSwitch, 0, Qt.AlignVCenter)
         root.addWidget(card_cu)
 
+        # 日志文件（单文件，反馈问题时附上）
+        card_log = CardWidget(self)
+        llog = QHBoxLayout(card_log)
+        llog.setContentsMargins(16, 14, 16, 14)
+        log_col = QVBoxLayout()
+        log_col.addWidget(BodyLabel("日志文件", card_log))
+        log_hint = BodyLabel("运行日志 ffmpegGUI.log（反馈问题时附上）", card_log)
+        log_hint.setToolTip(logging_setup.log_path())
+        log_col.addWidget(log_hint)
+        log_col.addStretch(1)
+        llog.addLayout(log_col, 1)
+        self.logSwitch = SwitchButton(card_log)
+        self.logSwitch.setToolTip("拨到右边打开日志文件")
+        self.logSwitch.checkedChanged.connect(self._on_open_log)
+        llog.addWidget(self.logSwitch, 0, Qt.AlignVCenter)
+        root.addWidget(card_log)
+
         # 外观主题
         card3 = CardWidget(self)
         l3 = QVBoxLayout(card3)
@@ -464,6 +482,28 @@ class SettingsPage(QWidget):
         config.check_update_on_start = checked
         config.save()
 
+    def _on_open_log(self, checked):
+        """日志开关是一次性动作：拨开 → 打开日志文件 → 自动复位。"""
+        if not checked:
+            return
+        path = logging_setup.log_path()
+        opened = False
+        try:
+            opened = QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        except Exception:
+            opened = False
+        if not opened:
+            InfoBar.error("打开失败", f"没能打开日志文件：{path}",
+                          duration=4000,
+                          position=InfoBarPosition.BOTTOM_RIGHT,
+                          parent=self.window())
+        QTimer.singleShot(200, self._reset_log_switch)
+
+    def _reset_log_switch(self):
+        self.logSwitch.blockSignals(True)
+        self.logSwitch.setChecked(False)
+        self.logSwitch.blockSignals(False)
+
     def _on_theme(self, idx):
         theme = [Theme.AUTO, Theme.LIGHT, Theme.DARK][idx]
         setTheme(theme)
@@ -590,12 +630,13 @@ class SettingsPage(QWidget):
 
         def worker():
             try:
-                latest = latest_app_version()
-                if not latest:
+                info = latest_app_info()
+                if not info:
                     self.app_download_failed.emit("无法获取版本")
                     return
                 zip_path = updater.download_update(
-                    latest, self.app_download_progress.emit)
+                    info["version"], self.app_download_progress.emit,
+                    mirrors=info.get("mirrors"), sha256=info.get("sha256", ""))
                 self.app_download_done.emit(zip_path)
             except Exception as e:
                 self.app_download_failed.emit(str(e))

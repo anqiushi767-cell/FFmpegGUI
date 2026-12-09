@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 import converter
-from converter import (Task, build_cmd, resolve_out_path, operation,
+from converter import (Task, build_cmd, resolve_out_path, operation, command_text,
                        KIND_CONVERT, KIND_TRIM, KIND_FRAME, KIND_AUDIO,
                        KIND_MUTE, KIND_NORM, KIND_GIF, KIND_MERGE, KIND_SPEED,
                        KIND_SHOT, KIND_STREAM, KIND_META, KIND_SUBTITLE,
@@ -245,6 +245,22 @@ check("未知 kind 回退整段转码", operation("weird") is
       converter.OPERATIONS[KIND_CONVERT], True)
 check("record 标记为 record_like",
       operation(KIND_RECORD).record_like, True)
+
+# ---------- 命令预览文本（右键任务卡片用）----------
+line = command_text(mk())
+check("预览命令单行", "\n" not in line, True)
+check("预览命令以 ffmpeg 开头", line.startswith("ffmpeg -y -hide_banner"), True)
+check("预览命令含输出路径", resolve_out_path(mk()) in line, True)
+merge_prev = command_text(mk(kind=KIND_MERGE, encode_mode="copy",
+                             merge_paths=[SRC, SRC]))
+check("合并预览用列表占位符", "<合并列表.txt>" in merge_prev, True)
+done = mk()
+done.out_path = os.path.join(TMP, "已存在.mp4")
+with open(done.out_path, "wb") as f:
+    f.write(b"x")
+done_text = command_text(done)
+check("已完成任务沿用 out_path（不出现 _2）",
+      "已存在.mp4" in done_text and "已存在_2.mp4" not in done_text, True)
 
 print(f"\n{len(fails)} 个失败" if fails else "\n全部通过")
 sys.exit(1 if fails else 0)

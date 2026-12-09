@@ -2,11 +2,13 @@
 import os
 import sys
 import shutil
+import hashlib
 import zipfile
 import tempfile
 import subprocess
 import urllib.request
 import urllib.error
+from urllib.parse import urlparse
 
 from app_info import APP_REPO
 
@@ -23,10 +25,43 @@ def exe_dir():
     return os.path.dirname(os.path.abspath(__file__))
 
 
-def download_update(version, progress_cb=None):
-    """下载免安装 zip 到临时目录，返回 zip 路径。失败抛 UpdateError。"""
-    url = (f"https://github.com/{APP_REPO}/releases/download/"
-           f"v{version}/FFmpegGUI-Portable-Windows-x64.zip")
+def _release_url(version):
+    return (f"https://github.com/{APP_REPO}/releases/download/"
+            f"v{version}/FFmpegGUI-Portable-Windows-x64.zip")
+
+
+def _host(url):
+    try:
+        return urlparse(url).netloc or url
+    except Exception:
+        return url
+
+
+def download_update(version, progress_cb=None, mirrors=None, sha256=""):
+    """下载免安装 zip：GitHub 直连 → 镜像列表，返回 zip 路径。
+
+    单个源失败自动换下一个；全部失败抛 UpdateError（带每个源的错误摘要）。
+    sha256 非空时校验内容，防止镜像指向了错误版本或被篡改。
+    """
+    urls = [_release_url(version)]
+    for m in mirrors or []:
+        m = str(m).strip()
+        if m and m not in urls:
+            urls.append(m)
+
+    errors = []
+    for url in urls:
+        try:
+            if progress_cb:
+                progress_cb(0.0)
+            return _download_one(url, progress_cb, sha256)
+        except UpdateError as e:
+            errors.append(f"{_host(url)}：{e}")
+    raise UpdateError("所有下载源都失败：" + "；".join(errors))
+
+
+def _download_one(url, progress_cb=None, sha256=""):
+    """从单个 URL 下载并校验，失败抛 UpdateError。"""
     tmpdir = tempfile.mkdtemp(prefix="ffmpegGUI_upd_")
     zippath = os.path.join(tmpdir, "update.zip")
     req = urllib.request.Request(url, headers={"User-Agent": "FFmpegGUI"})
@@ -53,12 +88,20 @@ def download_update(version, progress_cb=None):
     # 断网/超时中断时 urlopen 不报错但内容少一截，这里补一道校验
     if total and done != total:
         raise UpdateError(f"下载不完整（{done}/{total} 字节），请重试")
-    verify_update_package(zippath)
+    verify_update_package(zippath, sha256)
     return zippath
 
 
-def verify_update_package(zippath):
-    """校验下载到的更新包：能打开、非空、含主程序、CRC 完好。"""
+def verify_update_package(zippath, sha256=""):
+    """校验下载到的更新包：哈希、结构、主程序、CRC。"""
+    if sha256:
+        h = hashlib.sha256()
+        with open(zippath, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        actual = h.hexdigest()
+        if actual != sha256.lower():
+            raise UpdateError("SHA256 不匹配（镜像文件不是这个版本？）")
     try:
         with zipfile.ZipFile(zippath) as zf:
             names = zf.namelist()
